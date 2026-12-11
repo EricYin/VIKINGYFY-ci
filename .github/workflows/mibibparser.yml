@@ -1,56 +1,58 @@
 name: Analyze Xiaomi BE7000 MIBIB
 
 on:
-  workflow_dispatch: # 支持在网页端点击手动运行
+  workflow_dispatch:
 
 jobs:
   parse-mibib:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4 
-        
-      - name: Parse Partition Table
-        run: |
-          python3 - << 'EOF' >> $GITHUB_STEP_SUMMARY
-          import struct
+        uses: actions/checkout@v4
 
-          with open("xiaomi-be7000-mibib_125409.bin", "rb") as f:
+      - name: Deep Parse MIBIB
+        run: |
+          python3 - << 'EOF'
+          import struct, os, re
+
+          fname = "xiaomi-be7000-mibib_125409.bin"
+          with open(fname, "rb") as f:
               data = f.read()
 
-          magic = b'\x55\xee\x73\xaa'
-          offset = data.find(magic)
+          print(f"文件大小: {len(data)} 字节 ({len(data)/1024:.2f} KB)")
+          print(f"前 64 字节 Hex: {data[:64].hex(' ')}\n")
 
-          if offset == -1:
-              print("❌ 未找到高通分区表魔数 (0xAA73EE55)")
-              exit(1)
+          # 检查常见高通魔数 (SMEM系统分区表 / Flash分区表)
+          magics = {
+              b'\x55\xee\x73\xaa': "SMEM System Partition Table (小端)",
+              b'\xaa\x73\xee\x55': "SMEM System Partition Table (大端)",
+              b'\xfe\x56\x9d\x1b': "Qualcomm Flash Partition Table (FPT)",
+              b'\x9a\x1b\x7d\xaa': "Qualcomm MIBIB Age/Header"
+          }
 
-          version, num_parts = struct.unpack('<II', data[offset+4:offset+12])
-          block_size_kb = 128
+          found_any = False
+          for m_bytes, m_desc in magics.items():
+              idx = data.find(m_bytes)
+              if idx != -1:
+                  found_any = True
+                  print(f"[+] 找到魔数 [{m_desc}] 位于偏移: {hex(idx)}")
+                  if m_bytes == b'\x55\xee\x73\xaa':
+                      version, num_parts = struct.unpack('<II', data[idx+4:idx+12])
+                      print(f"    版本: {version}, 分区总数: {num_parts}")
+                      pos = idx + 12
+                      for i in range(num_parts):
+                          entry = data[pos : pos + 28]
+                          name_b, start_blk, num_blks, attr = struct.unpack('<16sIII', entry)
+                          name = name_b.split(b'\x00')[0].decode('ascii', errors='ignore')
+                          size_kb = "剩余全部" if num_blks == 0xFFFFFFFF else f"{num_blks * 128} KB ({num_blks * 128 / 1024:.2f} MB)"
+                          print(f"    [{i:02d}] {name:<16} | 起始块: {start_blk:<6} | 块数: {num_blks:<8} | 大小: {size_kb}")
+                          pos += 28
 
-          print(f"### 小米 BE7000 MIBIB 分区表解析结果\n")
-          print(f"- **分区表版本**: `{version}`")
-          print(f"- **分区总数**: `{num_parts}`")
-          print(f"- **单块大小**: `{block_size_kb} KB`\n")
-          print("| 序号 | 分区名称 | 起始块 (Start) | 块数量 (Length) | 容量 (KB) | 容量 (MB) | 起始偏移 (Hex) |")
-          print("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
-
-          pos = offset + 12
-          for i in range(num_parts):
-              entry = data[pos : pos + 28]
-              name_bytes, start_blk, num_blks, attr = struct.unpack('<16sIII', entry)
-              name = name_bytes.split(b'\x00')[0].decode('ascii', errors='ignore')
-              start_hex = hex(start_blk * block_size_kb * 1024)
-              
-              if num_blks == 0xFFFFFFFF:
-                  size_kb_str = "剩余全部"
-                  size_mb_str = "剩余全部"
-              else:
-                  size_kb = num_blks * block_size_kb
-                  size_kb_str = f"{size_kb}"
-                  size_mb_str = f"{size_kb / 1024:.2f}"
-                  
-              print(f"| {i} | `{name}` | {start_blk} | {num_blks} | {size_kb_str} | {size_mb_str} | `{start_hex}` |")
-              pos += 28
+          # 如果没匹配到标准连续结构，直接搜索所有分区名称及附近字节
+          print("\n[+] 扫描文件中的分区名称字符串:")
+          for m in re.finditer(b'(0:[A-Za-z0-9_]+|rootfs[0-9_]*|kernel|overlay|data)', data):
+              pos = m.start()
+              # 打印名称及紧随其后的 24 字节十六进制数据
+              chunk = data[pos:pos+32].hex(' ')
+              print(f"    偏移 {hex(pos):<8} | 匹配: {m.group().decode():<14} | 原始Hex: {chunk}")
           EOF
-          cat $GITHUB_STEP_SUMMARY
