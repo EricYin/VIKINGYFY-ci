@@ -7,7 +7,9 @@ jobs:
   parse-mibib:
     runs-on: ubuntu-latest
     steps:
-      
+      - name: Checkout repository
+        uses: actions/checkout@v4 
+        
       - name: Parse Partition Table
         run: |
           python3 - << 'EOF' >> $GITHUB_STEP_SUMMARY
