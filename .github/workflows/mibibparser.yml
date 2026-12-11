@@ -15,7 +15,8 @@ jobs:
           python3 - << 'EOF'
           import struct, os, re
 
-          fname = "xiaomi-be7000-mibib_125409.bin"
+          #fname = "xiaomi-be7000-mibib_125409.bin"
+          fname = "be7000_mtd2_013007.bin"
           with open(fname, "rb") as f:
               data = f.read()
 
