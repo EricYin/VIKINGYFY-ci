@@ -1,0 +1,54 @@
+name: Analyze Xiaomi BE7000 MIBIB
+
+on:
+  workflow_dispatch: # 支持在网页端点击手动运行
+
+jobs:
+  parse-mibib:
+    runs-on: ubuntu-latest
+    steps:
+      
+      - name: Parse Partition Table
+        run: |
+          python3 - << 'EOF' >> $GITHUB_STEP_SUMMARY
+          import struct
+
+          with open("xiaomi-be7000-mibib_125409.bin", "rb") as f:
+              data = f.read()
+
+          magic = b'\x55\xee\x73\xaa'
+          offset = data.find(magic)
+
+          if offset == -1:
+              print("❌ 未找到高通分区表魔数 (0xAA73EE55)")
+              exit(1)
+
+          version, num_parts = struct.unpack('<II', data[offset+4:offset+12])
+          block_size_kb = 128
+
+          print(f"### 小米 BE7000 MIBIB 分区表解析结果\n")
+          print(f"- **分区表版本**: `{version}`")
+          print(f"- **分区总数**: `{num_parts}`")
+          print(f"- **单块大小**: `{block_size_kb} KB`\n")
+          print("| 序号 | 分区名称 | 起始块 (Start) | 块数量 (Length) | 容量 (KB) | 容量 (MB) | 起始偏移 (Hex) |")
+          print("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+
+          pos = offset + 12
+          for i in range(num_parts):
+              entry = data[pos : pos + 28]
+              name_bytes, start_blk, num_blks, attr = struct.unpack('<16sIII', entry)
+              name = name_bytes.split(b'\x00')[0].decode('ascii', errors='ignore')
+              start_hex = hex(start_blk * block_size_kb * 1024)
+              
+              if num_blks == 0xFFFFFFFF:
+                  size_kb_str = "剩余全部"
+                  size_mb_str = "剩余全部"
+              else:
+                  size_kb = num_blks * block_size_kb
+                  size_kb_str = f"{size_kb}"
+                  size_mb_str = f"{size_kb / 1024:.2f}"
+                  
+              print(f"| {i} | `{name}` | {start_blk} | {num_blks} | {size_kb_str} | {size_mb_str} | `{start_hex}` |")
+              pos += 28
+          EOF
+          cat $GITHUB_STEP_SUMMARY
