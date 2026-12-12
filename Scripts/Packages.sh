@@ -1,53 +1,6 @@
 #!/bin/bash
 
-#安装和更新软件包
 UPDATE_PACKAGE() {
-	local PKG_NAME=$1
-	local PKG_REPO=$2
-	local PKG_BRANCH=$3
-	local PKG_SPECIAL=$4
-	local PKG_LIST=("$PKG_NAME" $5)  # 第5个参数为自定义名称列表
-	local REPO_NAME=${PKG_REPO#*/}
-
-	echo " "
-
-	# 删除本地可能存在的不同名称的软件包
-	for NAME in "${PKG_LIST[@]}"; do
-		# 查找匹配的目录
-		echo "Search directory: $NAME"
-		local FOUND_DIRS
-		FOUND_DIRS=$(find ../feeds/luci/ ../feeds/packages/ -maxdepth 3 -type d -iname "*$NAME*" 2>/dev/null)
-
-		# 删除找到的目录
-		if [ -n "$FOUND_DIRS" ]; then
-			while read -r DIR; do
-				rm -rf "$DIR"
-				echo "Delete directory: $DIR"
-			done <<< "$FOUND_DIRS"
-		else
-			echo "Not found directory: $NAME"
-		fi
-	done
-
-	# 克隆 GitHub 仓库
-	git clone --depth=1 --single-branch --branch "$PKG_BRANCH" "https://github.com/$PKG_REPO.git"
-
-	local PKG_COMMIT
-	PKG_COMMIT=$(git -C "$REPO_NAME" rev-parse --short HEAD 2>/dev/null || echo unknown)
-	if [ -n "$GITHUB_WORKSPACE" ]; then
-		echo "$PKG_NAME $PKG_REPO $PKG_BRANCH $PKG_COMMIT" >> "$GITHUB_WORKSPACE/package-versions.txt"
-	fi
-
-	# 处理克隆的仓库
-	if [[ "$PKG_SPECIAL" == "pkg" ]]; then
-		find "./$REPO_NAME"/*/ -maxdepth 3 -type d -iname "*$PKG_NAME*" -prune -exec cp -rf {} ./ \;
-		rm -rf "./$REPO_NAME/"
-	elif [[ "$PKG_SPECIAL" == "name" ]]; then
-		mv -f "$REPO_NAME" "$PKG_NAME"
-	fi
-}
-
-UPDATE_PACKAGE2() {
 	local -n PKG_NAMES=$1
 	local PKG_REPO=$2
 	local PKG_BRANCH=$3
@@ -67,11 +20,7 @@ UPDATE_PACKAGE2() {
 		
 		echo "Search directory: $NAME"
 		local FOUND_DIRS=$(find ../feeds/luci/ ../feeds/packages/ -maxdepth 3 -type d -iname "*$NAME*" 2>/dev/null)
-        
-        # 加上 -follow，让 find 把软链接也当作真正的目录去计算层级和搜索
-        #local FOUND_DIRS=$(find ../feeds/luci/ ../feeds/packages/ -maxdepth 3 -follow -type d -iname "*$NAME*" 2>/dev/null)
-        #echo "found dir: $FOUND_DIRS"
-		
+
 		if [ -n "$FOUND_DIRS" ]; then
 		    while read -r DIR; do
 				rm -rf "$DIR"
@@ -123,9 +72,12 @@ UPDATE_PACKAGE2() {
 
 # UPDATE_PACKAGE "包名" "项目地址" "项目分支" "pkg/name，可选，pkg为从大杂烩中单独提取包名插件；name为重命名为包名"
 #UPDATE_PACKAGE "argon" "sbwml/luci-theme-argon" "openwrt-25.12"
-UPDATE_PACKAGE "aurora" "eamonxg/luci-theme-aurora" "master"
-UPDATE_PACKAGE "aurora-config" "eamonxg/luci-app-aurora-config" "master"
+#UPDATE_PACKAGE "aurora" "eamonxg/luci-theme-aurora" "master"
+#UPDATE_PACKAGE "aurora-config" "eamonxg/luci-app-aurora-config" "master"
 UPDATE_PACKAGE "luci-app-poweroffdevice" "sirpdboy/luci-app-poweroffdevice" "master"
+pkgs=("aurora"); UPDATE_PACKAGE pkgs "eamonxg/luci-theme-aurora" "master"; unset pkgs
+pkgs=("aurora-config"); UPDATE_PACKAGE pkgs "eamonxg/luci-app-aurora-config" "master"; unset pkgs
+pkgs=("luci-app-poweroffdevice"); UPDATE_PACKAGE pkgs "sirpdboy/luci-app-poweroffdevice" "master"; unset pkgs
 
 #UPDATE_PACKAGE "kucat" "sirpdboy/luci-theme-kucat" "master"
 #UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
