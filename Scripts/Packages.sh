@@ -70,9 +70,9 @@ UPDATE_PACKAGE() {
 # UPDATE_PACKAGE "OpenAppFilter" "destan19/OpenAppFilter" "master" "" "custom_name1 custom_name2"
 # UPDATE_PACKAGE "open-app-filter" "destan19/OpenAppFilter" "master" "" "luci-app-appfilter oaf" 这样会把原有的open-app-filter，luci-app-appfilter，oaf相关组件删除，不会出现coremark错误。
 
-pkgs=("aurora"); UPDATE_PACKAGE pkgs "eamonxg/luci-theme-aurora" "master"; unset pkgs
-pkgs=("aurora-config"); UPDATE_PACKAGE pkgs "eamonxg/luci-app-aurora-config" "master"; unset pkgs
-pkgs=("luci-app-poweroffdevice"); UPDATE_PACKAGE pkgs "sirpdboy/luci-app-poweroffdevice" "master"; unset pkgs
+pkgs=("luci-theme-aurora"); UPDATE_PACKAGE pkgs "eamonxg/luci-theme-aurora" "master"; unset pkgs
+pkgs=("luci-app-aurora-config"); UPDATE_PACKAGE pkgs "eamonxg/luci-app-aurora-config" "master"; unset pkgs
+pkgs=("luci-app-poweroffdevice"); UPDATE_PACKAGE pkgs "sirpdboy/luci-app-poweroffdevice" "master" "pkg"; unset pkgs
 pkgs=("sing-box" "luci-app-homeproxy"); UPDATE_PACKAGE pkgs "ericyin/luci-app-homeproxy" "legacy" "pkg"; unset pkgs
 
 # file explorer
