@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       #max-parallel: 3
       matrix:
-        CONFIG: [RE-CS-02]
+        CONFIG: [RE-CS-02-NSS]
         PROFILE: [PURE]
         SOURCE: [EricYin/immortalwrt]
         BRANCH: [VIKINGYFY-main]
