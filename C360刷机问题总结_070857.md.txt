@@ -1,0 +1,111 @@
+# Arista C-360 刷机问题总结（VIKINGYFY / ImmortalWrt 6.18.60）
+
+> 适用对象：Arista C-360（IPQ807x / IPQ8074，4×WiFi + 2×PCIe 卡），从原厂/DEFAULT 6.18.44 刷 VIKINGYFY `WIFI-YES-26.12.11` 固件。
+> 结论先行：**这台机器的 `sysupgrade` 不可靠，必须先用修好的 FIXED2 包，再走 U-Boot + TFTP + UBI 卷直刷**。以下都是实测踩坑与已验证解法。
+
+---
+
+## 一、刷机前必须确认的三件事
+
+刷之前先用串口只读确认，**不要照搬 C260 或其他 Arista 机型的结论**：
+
+| 项目 | C360 真机实测 | 固件原版假设 | 后果 |
+|---|---|---|---|
+| `board_name`（`/tmp/sysinfo/board_name`） | `arista,c360`（**无连字符**） | tar 目录 `sysupgrade-arista_c-360/`，CONTROL `BOARD=arista_c-360` | 板名校验失败，sysupgrade 直接拒刷 |
+| UBI 卷布局（`ubi part rootfs`） | **vol0=rootfs，vol1=rootfs_data**；`cmdline root=/dev/ubiblock0_0` | DTB `bootargs-append` 写 `root=/dev/ubiblock0_1` | 强刷后挂根失败，卡 rootwait |
+| 分区与启动链 | kernel FIT 在 **NOR mtd47 @0x810000**，rootfs 在 **NAND mtd25(ubi0:rootfs)**，`config@hk09` | 标准 U-Boot 从 NAND UBI kernel 启动 | 见坑 3 |
+
+对比：同平台 C260 的 `board_name=arista,c-260`（带连字符）、vol1=rootfs，所以 C260 的固件**不需要改 CONTROL/bootargs**，C360 却两处都要改。
+
+---
+
+## 二、五个核心坑（按踩坑顺序）
+
+### 坑 1：固件包板名不匹配
+- 原包 tar 顶层 `sysupgrade-arista_c-360/` + `CONTROL: BOARD=arista_c-360`，设备 `arista,c360` → `nand.sh` 查 `sysupgrade-arista_c360/CONTROL` 找不到，报 `invalid sysupgrade`。
+- **解决**：重打包 tar，目录与 CONTROL 全改为 `arista_c360` / `BOARD=arista,c360`（`fix_sysupgrade_board.py`），kernel/root 字节保持不变。
+
+### 坑 2：DTB 里 root 卷号写死 0_1
+- 原包 FIT 的 DTB `/chosen/bootargs-append` 写死 `ubi.mtd=rootfs root=/dev/ubiblock0_1`；C360 真机 rootfs 在 vol0 → 内核最后以 DTB append 为准，去挂空的 vol1 起不来。
+- **解决**：在 FIT 的 DTB 内**等长替换** `ubiblock0_1` → `ubiblock0_0`，重算 crc32/sha1 写回（`fix_fw_bootargs.py`）。
+- 产物：**`qualcommax-ipq807x-arista_c360-sysupgrade-VIKINGYFY-FIXED2.bin`**（64727040B，md5 `f5e6dca3`）。注意网上流传的 `_2.bin`（md5 `5d4746c9`）与原版完全相同，**没修过，别用**。
+
+### 坑 3：设备现行升级脚本有大小写 bug，`sysupgrade` 全废
+- `/lib/upgrade/api-arista.sh` 里 `find_mtd_index '0:HLOS'` 用大写匹配，而实际 MTD 分区名是小写 `0:hlos` → 直接 `nand_do_upgrade_failed` 重启，**什么都没写**；加 `-F` 也一样。
+- 在旧系统里临时修脚本也不可靠：`-n` 重置 overlay 后修改丢失，且 SSH 会话被杀导致 stage2 没跑完。
+- **解决**：放弃 sysupgrade，**直接进 U-Boot 刷**（用户明确"不要在系统搞了"后走通）。
+- 附：C260 上 `sysupgrade` 报 `ubus call system sysupgrade (Connection failed)` exit 246 但实际已写入，所以判断是否刷入要以分区内容/版本为准，不能只看命令返回码。
+
+### 坑 4：root.bin 裸写 NAND 无效，且会造成 kernel/modules 版本错配
+- `root.bin` 是 **squashfs 裸镜像**，必须 `ubi write` 进 `rootfs` 卷；直接 `nand write` 到 0x0 不会生效，设备仍从旧 UBI 卷启动。
+- 第一次只刷了 NOR kernel 6.18.60、root 仍旧 6.18.44 → `uname -r=6.18.60` 但 `/lib/modules/6.18.60` 不存在（里面只有 6.18.44），表现为"固件不对劲"、WiFi 报 `nl80211 not found`。
+- **解决**：kernel 写 NOR、root 重建 UBI 卷写入，两者一起刷，并用 `uname -r` 与 `/lib/modules/$(uname -r)` 核对一致。
+- UBI 卷大小别算错：`ubi create rootfs 0x3830000`（58916864B = 232 LEB），不是脚本原写的 `0x3A000000`（928MB）。
+
+### 坑 5：串口与 TFTP 环境
+- CH340 枚举出 COM3/COM4/COM5 三个口，只有 **COM4** 可用（115200 8N1）；pyserial `SetCommState` 报 err31，需用底层 Win32 通道（`com_raw.py`）绕过。
+- 打断 U-Boot：banner 出现时连发 6~8 次暗号 **`s6.D5r4Gnb89ZEWSW6Kq.`**，停在 `IPQ807x#`。
+- **TFTP 必须绑在 PC 当前实际 IP 上**：PC 拿到 169.254.x.x 时旧绑的 192.168.1.2 已失效，U-Boot `tftpboot` 会卡死；按 `ipconfig` 实际地址重绑（如 `169.254.193.171:69`），U-Boot 侧 `ipaddr=169.254.193.200 serverip=169.254.193.171`，先 `ping` 通再传。
+- U-Boot 里长 `setenv` 带分号/引号会被吞掉并提前执行，拆成短变量 `b1`~`b4` 再 `run`，每条等提示符回来再发下一条。
+
+---
+
+## 三、已验证成功的完整刷机流程（U-Boot 直刷）
+
+1. 从 FIXED2.bin 解出 `kernel.itb`（6026292B）与 `root.bin`（58687488B），放到 PC 的 TFTP 目录；TFTP 服务绑定 PC 实际 IP:69。
+2. 串口打断进 `IPQ807x#`，设 `ipaddr` / `serverip`，`ping` 通。
+3. 写 kernel 到 NOR：
+   ```
+   tftpboot 0x44000000 kernel.itb
+   sf probe
+   sf erase 0x810000 0x800000
+   sf write 0x44000000 0x810000 0x5C0000
+   iminfo 0x44000000   # 确认 6.18.60 / arista,c-360 DTB / config@hk09 / hash OK
+   ```
+4. 写 root 到 NAND UBI 卷（**不要裸 nand write**）：
+   ```
+   tftpboot 0x44000000 root.bin
+   ubi part rootfs
+   ubi remove rootfs_data
+   ubi remove rootfs
+   ubi create rootfs 0x3830000
+   ubi write 0x44000000 rootfs ${filesize}
+   ubi create rootfs_data
+   ```
+5. 启动：
+   ```
+   setenv bootargs console=ttyMSM0,115200n8 ubi.mtd=rootfs ubi.block=0,rootfs root=/dev/ubiblock0_0 rootfstype=squashfs rootwait coherent_pool=2M pcie_aspm=off
+   sf read 0x44000000 0x810000 0x800000
+   bootm 0x44000000#config@hk09
+   ```
+6. 验收：`uname -r` = **6.18.60**，`/lib/modules/6.18.60` 存在，ImmortalWrt SNAPSHOT r0-c2c5ad6，NSS/WiFi/网口全起，4 个 AP 进 forwarding。`-n` 不保留设置后 root 空密码（`root:::0:`）、LAN 回默认 192.168.1.1/24。
+
+---
+
+## 四、刷完必做的几个修复
+
+1. **root 密码与 SSH**：factoryreset 后 root 空密码，但 **dropbear 拒绝空密码远程登录** → 必须串口 `passwd` 设密码后才能 SSH。
+2. **LAN 口不通 / PC 169.254**：部分批次出厂 `/etc/config/network` 的 `br-lan` 只挂 DSA 主口 `eth0`，没挂物理口 lan1/lan2，PHY 虽协商 2.5G 但数据面 DOWN。串口修：
+   ```
+   uci del_list network.@device[0].ports=eth0
+   uci add_list network.@device[0].ports=lan1
+   uci add_list network.@device[0].ports=lan2
+   uci commit network
+   sh -c '/etc/init.d/network restart'
+   ```
+   （Git Bash 传 `/etc/init.d/...` 会被 MSYS 转成 Windows 路径，必须 `sh -c` 包住。）
+   另：出厂 `lan.proto=dhcp` 且无上层 DHCP 时 PC 也会拿 169.254，需改 static（如 192.168.1.1/24 或 192.168.2.1/24）。
+3. **LuCI 极卡 / 负载高但 CPU 0%**：不是 CPU 问题，是 PCIe 6GHz 卡 `ath11k_pci` 崩溃刷 `ce desc not available for wmi command` / `failed to send WMI_PDEV_SET_PARAM`，把 `iwinfo`/`hostapd`/`rpcd` 拖进 D 状态。禁用 radio2/radio3 + 停 `airscan`，必要时在开机脚本里 remove PCI 扫描卡端点 `0001:01:00.0`（`echo 1 > /sys/bus/pci/devices/0001:01:00.0/remove`），后台即恢复流畅。
+4. **无线校准不用换**：`/usr/sbin/arista-boarddata` 每次开机从 `0:art`（/dev/mtd20）按固定偏移自动重建 cal：
+   - 板载 2.4/5G：`0x1000`（dual5g 0x71800），0x20000 → `cal-ahb-c000000.wifi.bin`
+   - 6G 卡 `0000` 槽：`0x26800`，0x20000 → `cal-pci-0000:01:00.0.bin`
+   - 扫描卡 `0001` 槽：`0x4c000`，0x20000 → `cal-pci-0001:01:00.0.bin`
+   两槽校准不可混用；改 BDF 目标功率表或 regdb 对 6G 功率无效（ath11k 无 6G 功率 WMI 参数）。
+5. **DFS / 国家码**：ath11k 使用 self-managed regdb，UCI `country` 未必改得动 phy 显示；要无 DFS 的 160MHz 需确认固件内 regdb 与 BDF 支持（本机实测 `PA` + ch100/HE160 可无 DFS）。
+6. **刷机前备份清单**：PPPoE、LAN/WAN、regdb 与 DFS 屏蔽、LuCI NSS 统计页、IPv6 hairpin 补丁、SSH 密码、主题定制——`-n` 会全部清掉。
+
+---
+
+## 五、一句话避坑总结
+
+**先查 `board_name` 和 UBI 卷号 → 只用修过 CONTROL + bootargs 的 FIXED2 包 → 别指望 sysupgrade（`0:HLOS` 大小写 bug）→ 串口暗号进 U-Boot → TFTP 绑当前实际 IP → kernel 写 NOR、root 用 `ubi write` → `uname -r` 与 `/lib/modules` 对齐 → 串口设 root 密码、修 br-lan 端口、禁 PCIe 6G 扫描卡。**
